@@ -53,6 +53,12 @@ class RoadSegmentationDataset(Dataset):
         img_tensor = torch.from_numpy(img_np).permute(2, 0, 1).contiguous()
         img_tensor = img_tensor.float()            # (3, H, W)
 
+        # ImageNet normalization expected by pretrained backbones
+        # mean/std taken from ImageNet stats
+        mean = torch.tensor([0.485, 0.456, 0.406], dtype=img_tensor.dtype).view(3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225], dtype=img_tensor.dtype).view(3, 1, 1)
+        img_tensor = (img_tensor - mean) / std
+
         sample: Dict[str, Any] = {
             "image": img_tensor,
         }
@@ -66,81 +72,7 @@ class RoadSegmentationDataset(Dataset):
             sample["mask"] = mask_tensor
 
         return sample
-    
-# from typing import Sequence, Optional, Dict, Any, Type
-# from pathlib import Path
-# import torch
-# from torch.utils.data import Dataset
-
-# def get_modified_dataset(base_dataset_cls: Type[Dataset]):
-#     """
-#     Wrap a dataset class (e.g. RoadSegmentationDataset) and
-#     add online augmentations for road segmentation.
-#     """
-
-#     class ModifiedDataset(base_dataset_cls):
-#         def __init__(
-#             self,
-#             img_paths: Sequence[Path],
-#             mask_paths: Optional[Sequence[Path]] = None,
-#             # augmentation params:
-#             p_hflip: float = 0.5,
-#             p_vflip: float = 0.0,
-#             p_rot90: float = 0.5,
-#             max_shift: int = 16,
-#             p_contrast: float = 0.3,
-#             max_contrast_decrease: float = 0.5,
-#             p_noise: float = 0.3,
-#             noise_std: float = 0.05,
-#             p_blur: float = 0.3,
-#             **kwargs,
-#         ) -> None:
-#             super().__init__(img_paths=img_paths, mask_paths=mask_paths, **kwargs)
-
-#             # store aug params
-#             self.p_hflip = p_hflip
-#             self.p_vflip = p_vflip
-#             self.p_rot90 = p_rot90
-#             self.max_shift = max_shift
-#             self.p_contrast = p_contrast
-#             self.max_contrast_decrease = max_contrast_decrease
-#             self.p_noise = p_noise
-#             self.noise_std = noise_std
-#             self.p_blur = p_blur
-
-#         def __getitem__(self, idx: int) -> Dict[str, Any]:
-#             sample = super().__getitem__(idx)
-
-#             image = sample["image"]      # (3, H, W)
-#             mask = sample.get("mask", None)  # (1, H, W) or None
-
-#             image, mask = random_augment_segmentation2(
-#                 image,
-#                 mask,
-#                 p_hflip=self.p_hflip,
-#                 p_vflip=self.p_vflip,
-#                 p_rot90=self.p_rot90,
-#                 max_shift=self.max_shift,
-#                 p_contrast=self.p_contrast,
-#                 max_contrast_decrease=self.max_contrast_decrease,
-#                 p_noise=self.p_noise,
-#                 noise_std=self.noise_std,
-#                 p_blur=self.p_blur,
-#             )
-
-#             sample["image"] = image
-#             if mask is not None:
-#                 sample["mask"] = mask
-
-#             return sample
-
-#     return ModifiedDataset
-
-    
-    
-    
-
-
+        
 
 def create_train_val_dataloaders(
     batch_size: int = 4,

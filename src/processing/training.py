@@ -114,14 +114,22 @@ def evaluate(
         - "f1"
         - "iou"  (Intersection over Union)
     """
+    # We'll compute patch-level metrics that mimic the submission logic:
+    # - For each image, split into patches of size 16
+    # - A patch is labeled foreground if mean(patch) > patch_fg_threshold (default 0.25)
+    # The `threshold` arg is left for pixel-level binarization if needed, but
+    # for patch-F1 we operate on probabilities directly (mean(prob_patch) > patch_fg_threshold).
     model.eval()
     total_loss = 0.0
     n_samples = 0
 
-    # Global TP / FP / FN for F1 and IoU (pixel-wise)
+    # Global TP / FP / FN for patch-level F1
     total_tp = 0
     total_fp = 0
     total_fn = 0
+
+    patch_size = 16
+    patch_fg_threshold = 0.25
 
     for batch in dataloader:
         images = batch["image"].to(device)
@@ -134,21 +142,33 @@ def evaluate(
         total_loss += loss.item() * batch_size
         n_samples += batch_size
 
-        # Convert logits -> probabilities -> binary predictions
-        probs = torch.sigmoid(logits)
-        preds = (probs >= threshold).float()     # (B,1,H,W) in {0,1}
+        # Convert logits -> probabilities
+        probs = torch.sigmoid(logits).cpu().numpy()  # (B,1,H,W) in [0,1]
+        masks_np = masks.cpu().numpy()               # (B,1,H,W) in {0, 1}
 
-        # Flatten to compute TP/FP/FN over all pixels in the batch
-        preds_flat = preds.view(-1)
-        masks_flat = masks.view(-1)
+        # For each image in the batch, iterate patches like mask_to_submission
+        B = probs.shape[0]
+        for b in range(B):
+            prob_img = probs[b, 0]  # (H,W) in [0,1]
+            gt_img = masks_np[b, 0]  # (H,W) in {0,1}
+            H, W = prob_img.shape
+            for j in range(0, W, patch_size):
+                for i in range(0, H, patch_size):
+                    pred_patch = prob_img[i : i + patch_size, j : j + patch_size]
+                    gt_patch = gt_img[i : i + patch_size, j : j + patch_size]
 
-        tp = ((preds_flat == 1) & (masks_flat == 1)).sum()
-        fp = ((preds_flat == 1) & (masks_flat == 0)).sum()
-        fn = ((preds_flat == 0) & (masks_flat == 1)).sum()
+                    # Patch foreground label: mean(patch) > threshold
+                    # For predictions: use probability threshold (0.25)
+                    # For groundtruth: binary patches {0,1} -> label based on mean > 0.25
+                    pred_label = 1 if pred_patch.mean() > patch_fg_threshold else 0
+                    gt_label = 1 if gt_patch.mean() > patch_fg_threshold else 0
 
-        total_tp += int(tp.item())
-        total_fp += int(fp.item())
-        total_fn += int(fn.item())
+                    if pred_label == 1 and gt_label == 1:
+                        total_tp += 1
+                    elif pred_label == 1 and gt_label == 0:
+                        total_fp += 1
+                    elif pred_label == 0 and gt_label == 1:
+                        total_fn += 1
 
     avg_loss = total_loss / max(n_samples, 1)
 

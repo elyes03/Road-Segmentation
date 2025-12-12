@@ -69,7 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--batch_size",
         type=int,
-        default=4,
+        default=8,
         help="Batch size for training.",
     )
 
@@ -78,6 +78,14 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=1e-3,
         help="Learning rate for the optimizer.",
+    )
+
+    parser.add_argument(
+        "--encoder_lr",
+        type=float,
+        default=None,
+        help="Optional learning rate for the encoder (if using a pretrained backbone). "
+             "If omitted, set to 1% of --lr.",
     )
 
     parser.add_argument(
@@ -115,11 +123,11 @@ def main() -> None:
     args = parse_args()
     set_seed(args.seed)
 
-    # ----- Device -----
+     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    # ----- Data -----
+    
     print("Creating DataLoaders...")
     train_loader, val_loader = create_train_val_dataloaders(
         batch_size=args.batch_size,
@@ -127,28 +135,39 @@ def main() -> None:
         seed=args.seed,
     )
 
-    # ----- Model -----
+    
     print(f"Building model: {args.model}")
     model = get_model(args.model, in_channels=3, out_channels=1).to(device)
 
-    # Show number of trainable parameters (nice for comparaison)
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Trainable parameters: {n_params:,}")
 
-    # ----- Loss & Optimizer -----
+    
     loss_fn = DiceBCELoss()
-    # Note: you can adapt lr per model later (e.g. smaller for pretrained backbones)
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    # By default encoder LR = 1% of decoder LR.
+    encoder_params = [p for n, p in model.named_parameters() if 'encoder' in n]
+    decoder_params = [p for n, p in model.named_parameters() if 'encoder' not in n]
 
-    # ----- Checkpoint directory -----
+    decoder_lr = args.lr
+    encoder_lr = args.encoder_lr if args.encoder_lr is not None else args.lr * 0.1
+
+    print(f"Optimizer LRs -> encoder: {encoder_lr:.1e}, decoder: {decoder_lr:.1e}")
+
+    optimizer = torch.optim.AdamW(
+        [
+            {'params': encoder_params, 'lr': encoder_lr},
+            {'params': decoder_params, 'lr': decoder_lr},
+        ],
+        weight_decay=1e-4,
+    )
+
+   
     ckpt_dir = project_root / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     best_ckpt_path = ckpt_dir / f"{args.model}_best.pth"
 
-    # ----- Training loop -----
     best_f1 = 0.0
 
-    # decide if we use data augmentation
     if args.no_augment or random_augment_segmentation is None:
         augment_fn = None
         if random_augment_segmentation is None:
@@ -161,7 +180,7 @@ def main() -> None:
 
     print("Start training...")
     for epoch in range(1, args.epochs + 1):
-        # ---- Train one epoch ----
+        # Train one epoch 
         train_loss = train_one_epoch(
             model=model,
             dataloader=train_loader,
@@ -171,7 +190,7 @@ def main() -> None:
             augment_fn=augment_fn,
         )
 
-        # ---- Evaluate on validation set ----
+        # Evaluate on validation set 
         val_stats = evaluate(
             model=model,
             dataloader=val_loader,
@@ -191,7 +210,7 @@ def main() -> None:
             f"F1: {f1:.4f} | IoU: {iou:.4f}"
         )
 
-        # ---- Save best checkpoint ----
+        #  Save best checkpoint 
         if f1 > best_f1:
             best_f1 = f1
             torch.save(

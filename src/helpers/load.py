@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import List, Tuple
+import re
 
 import numpy as np
 from PIL import Image
@@ -68,7 +69,11 @@ def get_test_paths() -> List[Path]:
         raise RuntimeError(f"Test root not found: {test_root}")
 
     all_paths = []
-    for folder in sorted(test_root.glob("test_*")):
+    def _folder_key(p: Path) -> int:
+        m = re.search(r"(\d+)", p.name)
+        return int(m.group(1)) if m else 0
+
+    for folder in sorted(test_root.glob("test_*"), key=_folder_key):
         pngs = list(folder.glob("*.png"))
         if len(pngs) != 1:
             raise RuntimeError(
