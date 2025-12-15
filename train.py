@@ -1,18 +1,5 @@
 """
 Generic training script for road segmentation models.
-
-Usage examples (from project root):
-
-  python train.py --model unet_baseline --epochs 5
-  python train.py --model unet_resnet34 --epochs 20 --batch_size 8 --lr 1e-4
-  python train.py --model unet_efficientnet_b3 --epochs 30 --no_augment
-
-This script:
-  - sets up the data (train/val)
-  - builds the selected model
-  - trains for N epochs
-  - evaluates on validation set each epoch
-  - saves the best checkpoint (by F1 score) in checkpoints/.
 """
 
 import argparse
@@ -59,53 +46,31 @@ def parse_args() -> argparse.Namespace:
         help="Model architecture to train.",
     )
 
-    parser.add_argument(
-        "--epochs",
-        type=int,
-        default=20,
-        help="Number of training epochs.",
-    )
-
-    parser.add_argument(
-        "--batch_size",
-        type=int,
-        default=8,
-        help="Batch size for training.",
-    )
-
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=1e-3,
-        help="Learning rate for the optimizer.",
-    )
-
+    parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs.")
+    parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
+    parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for the optimizer.")
     parser.add_argument(
         "--encoder_lr",
         type=float,
         default=None,
-        help="Optional learning rate for the encoder (if using a pretrained backbone). "
-             "If omitted, set to 1% of --lr.",
+        help="Optional learning rate for the encoder. If omitted, set to 10% of --lr.",
     )
+    parser.add_argument("--val_ratio", type=float, default=0.2, help="Validation split ratio.")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")
+    parser.add_argument("--no_augment", action="store_true", help="Disable online augmentation.")
 
+    # NEW: external dataset options
     parser.add_argument(
-        "--val_ratio",
-        type=float,
-        default=0.2,
-        help="Fraction of training data used for validation (0 < val_ratio < 1).",
+        "--external_data_dir",
+        type=str,
+        default="data/chicago",
+        help="Path to external folder with chicago*_image.png and chicago*_labels.png",
     )
-
     parser.add_argument(
-        "--seed",
+        "--external_max_items",
         type=int,
-        default=42,
-        help="Random seed for reproducibility.",
-    )
-
-    parser.add_argument(
-        "--no_augment",
-        action="store_true",
-        help="Disable data augmentation during training.",
+        default=10000,
+        help="Optional cap on the number of external samples to use.",
     )
 
     return parser.parse_args()
@@ -123,45 +88,38 @@ def main() -> None:
     args = parse_args()
     set_seed(args.seed)
 
-     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    
     print("Creating DataLoaders...")
     train_loader, val_loader = create_train_val_dataloaders(
         batch_size=args.batch_size,
         val_ratio=args.val_ratio,
         seed=args.seed,
+        external_data_dir=args.external_data_dir,
+        external_max_items=args.external_max_items,
     )
 
-    
     print(f"Building model: {args.model}")
     model = get_model(args.model, in_channels=3, out_channels=1).to(device)
 
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Trainable parameters: {n_params:,}")
 
-    
     loss_fn = DiceBCELoss()
-    # By default encoder LR = 1% of decoder LR.
-    encoder_params = [p for n, p in model.named_parameters() if 'encoder' in n]
-    decoder_params = [p for n, p in model.named_parameters() if 'encoder' not in n]
+
+    encoder_params = [p for n, p in model.named_parameters() if "encoder" in n]
+    decoder_params = [p for n, p in model.named_parameters() if "encoder" not in n]
 
     decoder_lr = args.lr
     encoder_lr = args.encoder_lr if args.encoder_lr is not None else args.lr * 0.1
-
     print(f"Optimizer LRs -> encoder: {encoder_lr:.1e}, decoder: {decoder_lr:.1e}")
 
     optimizer = torch.optim.AdamW(
-        [
-            {'params': encoder_params, 'lr': encoder_lr},
-            {'params': decoder_params, 'lr': decoder_lr},
-        ],
+        [{"params": encoder_params, "lr": encoder_lr}, {"params": decoder_params, "lr": decoder_lr}],
         weight_decay=1e-4,
     )
 
-   
     ckpt_dir = project_root / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     best_ckpt_path = ckpt_dir / f"{args.model}_best.pth"
@@ -180,7 +138,6 @@ def main() -> None:
 
     print("Start training...")
     for epoch in range(1, args.epochs + 1):
-        # Train one epoch 
         train_loss = train_one_epoch(
             model=model,
             dataloader=train_loader,
@@ -190,7 +147,6 @@ def main() -> None:
             augment_fn=augment_fn,
         )
 
-        # Evaluate on validation set 
         val_stats = evaluate(
             model=model,
             dataloader=val_loader,
@@ -210,7 +166,6 @@ def main() -> None:
             f"F1: {f1:.4f} | IoU: {iou:.4f}"
         )
 
-        #  Save best checkpoint 
         if f1 > best_f1:
             best_f1 = f1
             torch.save(

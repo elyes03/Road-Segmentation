@@ -1,11 +1,14 @@
 from pathlib import Path
-from typing import Sequence, Optional, Dict, Any, Tuple
+from typing import Sequence, Optional, Dict, Any, Tuple, List
+import random
+from typing import Sequence, Optional, Dict, Any, Tuple, List, Union
 
+import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader, random_split
-# from augmentations import random_augment_segmentation2
+from torch.utils.data import Dataset, DataLoader, random_split, ConcatDataset
+from PIL import Image
 
-from helpers.load import (
+from src.helpers.load import (
     get_train_paths,
     get_test_paths,
     load_image,
@@ -13,15 +16,15 @@ from helpers.load import (
 )
 
 
+
 class RoadSegmentationDataset(Dataset):
     """
-    PyTorch Dataset for road segmentation.
+    PyTorch Dataset for road segmentation (base EPFL dataset).
 
     Each item is:
         {
-            "image": tensor of shape (3, H, W), float32 in [0, 1]
-            "mask":  tensor of shape (1, H, W), float32 in {0, 0.0, 1.0}
-            "img_path": Path to the original image file
+            "image": tensor of shape (3, H, W), float32 ImageNet-normalized
+            "mask":  tensor of shape (1, H, W), float32 in {0.0, 1.0}
         }
     """
 
@@ -47,80 +50,184 @@ class RoadSegmentationDataset(Dataset):
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         img_path = self.img_paths[idx]
-        img_np = load_image(img_path)              # (H, W, 3), float32 [0,1]
+        img_np = load_image(img_path)  # (H, W, 3), float32 [0,1]
 
-        # Convert to tensor and change to (C, H, W)
-        img_tensor = torch.from_numpy(img_np).permute(2, 0, 1).contiguous()
-        img_tensor = img_tensor.float()            # (3, H, W)
+        img_tensor = torch.from_numpy(img_np).permute(2, 0, 1).contiguous().float()  # (3,H,W)
 
         # ImageNet normalization expected by pretrained backbones
-        # mean/std taken from ImageNet stats
         mean = torch.tensor([0.485, 0.456, 0.406], dtype=img_tensor.dtype).view(3, 1, 1)
         std = torch.tensor([0.229, 0.224, 0.225], dtype=img_tensor.dtype).view(3, 1, 1)
         img_tensor = (img_tensor - mean) / std
 
-        sample: Dict[str, Any] = {
-            "image": img_tensor,
-        }
+        sample: Dict[str, Any] = {"image": img_tensor}
 
         if self.mask_paths is not None:
             mask_path = self.mask_paths[idx]
-            mask_np = load_mask(mask_path)        # (H, W), uint8 {0,1}
-            mask_tensor = torch.from_numpy(mask_np).unsqueeze(0).float()
-            # shape: (1, H, W), float32 {0.0, 1.0}
-
+            mask_np = load_mask(mask_path)  # (H, W), uint8 {0,1}
+            mask_tensor = torch.from_numpy(mask_np).unsqueeze(0).float()  # (1,H,W)
             sample["mask"] = mask_tensor
 
         return sample
-        
+
+
+def _external_color_mask_to_binary_road(mask_rgb: np.ndarray) -> np.ndarray:
+    """
+    External mask format (from your screenshot):
+      - BLUE  = road
+      - RED   = buildings (ignore)
+      - WHITE = background (ignore)
+
+    Returns: (H,W) uint8 in {0,1}.
+    """
+    r = mask_rgb[..., 0].astype(np.int16)
+    g = mask_rgb[..., 1].astype(np.int16)
+    b = mask_rgb[..., 2].astype(np.int16)
+
+    # Robust "blue" detection
+    road = (b >= 150) & (r <= 120) & (g <= 120)
+    return road.astype(np.uint8)
+
+
+class ExternalChicagoMSRCDataset(Dataset):
+    """
+    Best-practice training strategy for large images:
+      - Multi-Scale Random Resize (keeps aspect ratio)
+      - Random Crop to 400x400
+      - Mask resized with NEAREST
+      - Converts RGB label map to binary road mask (blue -> 1)
+    """
+
+    def __init__(
+        self,
+        root_dir: Union[str, Path],
+        crop_size: int = 400,
+        max_items: Optional[int] = None,
+        scale_max: float = 1.0,
+        scale_min_floor: float = 0.15,
+        seed: int = 42,
+    ) -> None:
+        super().__init__()
+        self.root = Path(root_dir)
+        self.crop_size = int(crop_size)
+        self.scale_max = float(scale_max)
+        self.scale_min_floor = float(scale_min_floor)
+        self.rng = random.Random(seed)
+
+        if not self.root.exists():
+            raise RuntimeError(f"External data directory not found: {self.root}")
+
+        img_paths = sorted(self.root.glob("*_image.png"))
+        pairs: List[Tuple[Path, Path]] = []
+        for img_p in img_paths:
+            lab_p = img_p.with_name(img_p.name.replace("_image.png", "_labels.png"))
+            if lab_p.exists():
+                pairs.append((img_p, lab_p))
+
+        if max_items is not None:
+            pairs = pairs[: int(max_items)]
+
+        if not pairs:
+            raise RuntimeError(
+                f"No pairs found in {self.root}. Expected files like: chicago1_image.png / chicago1_labels.png"
+            )
+
+        self.pairs = pairs
+
+        # ImageNet normalization constants
+        self.mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(3, 1, 1)
+        self.std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(3, 1, 1)
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
+        img_path, lab_path = self.pairs[idx]
+
+        img = Image.open(img_path).convert("RGB")
+        lab = Image.open(lab_path).convert("RGB")
+
+        w, h = img.size
+        cs = self.crop_size
+
+        # Ensure resized image is at least crop_size on both sides
+        s_min_needed = max(cs / w, cs / h)
+        s_min = max(s_min_needed, self.scale_min_floor)
+        s_max = max(s_min, self.scale_max)
+
+        s = self.rng.uniform(s_min, s_max)
+        new_w = int(round(w * s))
+        new_h = int(round(h * s))
+
+        img = img.resize((new_w, new_h), resample=Image.BILINEAR)
+        lab = lab.resize((new_w, new_h), resample=Image.NEAREST)
+
+        # Random crop 400x400
+        left = 0 if new_w == cs else self.rng.randint(0, new_w - cs)
+        top = 0 if new_h == cs else self.rng.randint(0, new_h - cs)
+
+        img = img.crop((left, top, left + cs, top + cs))
+        lab = lab.crop((left, top, left + cs, top + cs))
+
+        # Convert label RGB -> binary road mask (after crop)
+        lab_np = np.asarray(lab, dtype=np.uint8)                 # (H,W,3)
+        road = _external_color_mask_to_binary_road(lab_np)       # (H,W) {0,1}
+
+        # Image to tensor + normalize
+        img_np = np.asarray(img, dtype=np.float32) / 255.0       # (H,W,3)
+        img_t = torch.from_numpy(img_np).permute(2, 0, 1).contiguous().float()
+        img_t = (img_t - self.mean) / self.std
+
+        mask_t = torch.from_numpy(road).unsqueeze(0).float()     # (1,H,W) {0,1}
+
+        return {"image": img_t, "mask": mask_t}
+
 
 def create_train_val_dataloaders(
     batch_size: int = 4,
     val_ratio: float = 0.2,
     seed: int = 42,
+    external_data_dir: Optional[str] = None,
+    external_max_items: Optional[int] = None,
 ) -> Tuple[DataLoader, DataLoader]:
     """
     Create PyTorch DataLoaders for training and validation.
 
-    We:
-      - get all training image/mask paths
-      - wrap them in a RoadSegmentationDataset
-      - split that dataset into train/val subsets (by image, not by patch)
-      - build DataLoaders
-
-    Parameters
-    ----------
-    batch_size : int
-        Number of images per batch.
-    val_ratio : float
-        Fraction of images to put in the validation set.
-        For 100 images and val_ratio=0.2 -> 80 train, 20 val.
-    seed : int
-        Random seed for reproducible splitting.
-
-    Returns
-    -------
-    train_loader, val_loader : DataLoader, DataLoader
+    Clean logic:
+      - Validation split comes ONLY from base EPFL dataset.
+      - External dataset (if provided) is added ONLY to training.
     """
     img_paths, mask_paths = get_train_paths()
-    full_dataset = RoadSegmentationDataset(img_paths, mask_paths)
+    full_base = RoadSegmentationDataset(img_paths, mask_paths)
 
-    n_total = len(full_dataset)
+    n_total = len(full_base)
     n_val = int(n_total * val_ratio)
     n_train = n_total - n_val
 
     generator = torch.Generator().manual_seed(seed)
-    train_dataset, val_dataset = random_split(
-        full_dataset,
-        lengths=[n_train, n_val],
-        generator=generator,
-    )
+    base_train, base_val = random_split(full_base, lengths=[n_train, n_val], generator=generator)
+
+    # Add external dataset only to training
+    if external_data_dir is not None and str(external_data_dir).strip() != "":
+        external_ds = ExternalChicagoMSRCDataset(
+            root_dir=external_data_dir,
+            crop_size=400,
+            max_items=external_max_items,
+            seed=seed,
+        )
+        train_dataset = ConcatDataset([base_train, external_ds])
+        print(f"[Data] Base train: {len(base_train)} | External: {len(external_ds)} | Total train: {len(train_dataset)}")
+    else:
+        train_dataset = base_train
+        print(f"[Data] Base train only: {len(train_dataset)}")
+
+    val_dataset = base_val
+    print(f"[Data] Validation (base only): {len(val_dataset)}")
 
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
         shuffle=True,
-        num_workers=0,   # augmenter si l'OS le supporte
+        num_workers=0,
     )
 
     val_loader = DataLoader(
@@ -131,4 +238,3 @@ def create_train_val_dataloaders(
     )
 
     return train_loader, val_loader
-
