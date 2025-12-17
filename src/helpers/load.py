@@ -26,9 +26,7 @@ def get_data_root() -> Path:
 def get_train_paths() -> Tuple[List[Path], List[Path]]:
     """
     Return sorted lists of train image paths and corresponding mask paths.
-    We assume:
-        data/training/images/*.png
-        data/training/groundtruth/*.png
+
     """
     data_root = get_data_root()
     train_dir = data_root / "training"
@@ -53,14 +51,8 @@ def get_train_paths() -> Tuple[List[Path], List[Path]]:
 def get_test_paths() -> List[Path]:
     """
     Return sorted list of test image paths.
-
-    In the dataset, test images are inside folders:
-
-        data/test_set_images/test_1/test_1.png
-        data/test_set_images/test_2/test_2.png
-        ...
-
     We go through each 'test_x' folder and pick the single .png file inside.
+    
     """
     data_root = get_data_root()
     test_root = data_root / "test_set_images"

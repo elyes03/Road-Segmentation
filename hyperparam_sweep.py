@@ -2,17 +2,12 @@
 Hyperparameter sweep script (batch size x learning rate).
 
 This script automates short training runs for combinations of `batch_sizes` and
-`lrs`, moves each run's best checkpoint to a unique filename, runs the
-`tune_threshold.py` script on that checkpoint to compute the best pixel
-threshold and patch-F1 on the validation set, and writes a CSV summary of
+`lrs`, moves each run's best checkpoint to a unique filename and patch-F1 on the validation set, and writes a CSV summary of
 results.
 
-Usage (dry-run):
+Usage :
   python hyperparam_sweep.py --model unet_efficientnet_b3 --batch_sizes 4 8 --lrs 1e-3 1e-4 --epochs 5
 
-WARNING: This will launch multiple training runs (one per combination). Make
-sure you have time and GPU resources. Start with small `--epochs` (e.g. 3-5)
-for quick experiments.
 """
 
 import argparse
@@ -41,9 +36,6 @@ def parse_args():
     p.add_argument('--val_ratio', type=float, default=0.2)
     p.add_argument('--runs_dir', type=str, default='sweep_runs', help='Directory to store run artifacts')
     p.add_argument('--dry_run', action='store_true', help='Only print commands without running')
-    p.add_argument('--threshold_min', type=float, default=0.2)
-    p.add_argument('--threshold_max', type=float, default=0.8)
-    p.add_argument('--threshold_step', type=float, default=0.01)
     p.add_argument('--patch_size', type=int, default=16)
     p.add_argument('--patch_fg_threshold', type=float, default=0.25)
     return p.parse_args()
@@ -57,19 +49,63 @@ def run_cmd(cmd, dry_run=False):
 
 
 def compute_patch_f1_from_probs(probs_list, masks_list, pixel_threshold, patch_size=16, patch_fg_threshold=0.25):
+    """
+    Compute patch-level F1 from probability maps and ground-truth masks.
+
+    This function performs the following steps:
+      1. Binarize each probability map with `pixel_threshold` to obtain a
+         prediction mask (values 0/1).
+      2. Partition both prediction and ground-truth masks into non-overlapping
+         square patches of size `patch_size` (tiles that may be smaller at
+         image borders).
+      3. For each patch compute a patch-level label: foreground if the mean
+         pixel value in the patch exceeds `patch_fg_threshold`, otherwise
+         background.
+      4. Accumulate true positives (TP), false positives (FP) and false
+         negatives (FN) at the patch level and compute precision, recall,
+         and F1 using standard formulas (with a tiny epsilon to avoid
+         division by zero).
+
+    Parameters
+    ----------
+    probs_list : list of 2D numpy arrays
+        List of probability maps (H x W) produced by the model.
+    masks_list : list of 2D numpy arrays
+        Corresponding ground-truth binary masks (H x W) with values 0/1.
+    pixel_threshold : float
+        Threshold applied to probability maps to obtain binary predictions.
+    patch_size : int
+        Size (in pixels) of the square patches used to compute patch labels.
+    patch_fg_threshold : float
+        Fraction of pixels in a patch that must be foreground to mark the
+        patch as foreground.
+
+    Returns
+    -------
+    dict
+        Dictionary with keys: `tp`, `fp`, `fn`, `precision`, `recall`, `f1`.
+    """
+
     total_tp = 0
     total_fp = 0
     total_fn = 0
 
     for prob_img, gt_img in zip(probs_list, masks_list):
+        # Binarize probabilities to obtain a predicted mask
         pred_img = (prob_img >= pixel_threshold).astype(np.float32)
         H, W = pred_img.shape
+
+        # Iterate over patches (tile row-major). Patches at the image edge
+        # may be smaller than `patch_size` but are handled identically.
         for j in range(0, W, patch_size):
             for i in range(0, H, patch_size):
                 pred_patch = pred_img[i: i + patch_size, j: j + patch_size]
                 gt_patch = gt_img[i: i + patch_size, j: j + patch_size]
+
+                # Patch-level label: foreground if mean(pixel) > patch_fg_threshold
                 pred_label = 1 if pred_patch.mean() > patch_fg_threshold else 0
                 gt_label = 1 if gt_patch.mean() > patch_fg_threshold else 0
+
                 if pred_label == 1 and gt_label == 1:
                     total_tp += 1
                 elif pred_label == 1 and gt_label == 0:
@@ -81,7 +117,15 @@ def compute_patch_f1_from_probs(probs_list, masks_list, pixel_threshold, patch_s
     precision = total_tp / (total_tp + total_fp + eps)
     recall = total_tp / (total_tp + total_fn + eps)
     f1 = 2.0 * precision * recall / (precision + recall + eps)
-    return {"tp": int(total_tp), "fp": int(total_fp), "fn": int(total_fn), "precision": float(precision), "recall": float(recall), "f1": float(f1)}
+
+    return {
+        "tp": int(total_tp),
+        "fp": int(total_fp),
+        "fn": int(total_fn),
+        "precision": float(precision),
+        "recall": float(recall),
+        "f1": float(f1),
+    }
 
 
 def main():
@@ -92,7 +136,7 @@ def main():
     summary_file = runs_dir / f'summary_{args.model}.csv'
     with open(summary_file, 'w', newline='') as csvfile:
         writer = csv.writer(csvfile)
-        writer.writerow(['model', 'batch_size', 'lr', 'epochs', 'ckpt', 'best_threshold', 'best_f1', 'precision', 'recall'])
+        writer.writerow(['model', 'batch_size', 'lr', 'epochs', 'ckpt', 'best_f1', 'precision', 'recall'])
 
     for bs in args.batch_sizes:
         for lr in args.lrs:
@@ -141,29 +185,13 @@ def main():
                         probs_list.append(probs[b_idx, 0])
                         masks_list.append(masks_np[b_idx, 0])
 
-            thresholds = np.arange(args.threshold_min, args.threshold_max + args.threshold_step / 2, args.threshold_step)
-            results = []
-            for t in thresholds:
-                stats = compute_patch_f1_from_probs(probs_list, masks_list, pixel_threshold=t, patch_size=args.patch_size, patch_fg_threshold=args.patch_fg_threshold)
-                results.append((t, stats))
-
-            best_t, best_stats = max(results, key=lambda x: x[1]['f1'])
-
-            # Save per-run best threshold info
-            dest = runs_dir / f'best_threshold_{tag}.txt'
-            with open(dest, 'w') as f:
-                f.write(f'Model: {args.model}\n')
-                f.write(f'Batch size: {bs}\n')
-                f.write(f'LR: {lr}\n')
-                f.write(f'Threshold: {best_t:.4f}\n')
-                f.write(f'F1: {best_stats["f1"]:.6f}\n')
-                f.write(f'Precision: {best_stats["precision"]:.6f}\n')
-                f.write(f'Recall: {best_stats["recall"]:.6f}\n')
+            # compute patch-F1 at fixed pixel threshold (0.5)
+            stats = compute_patch_f1_from_probs(probs_list, masks_list, pixel_threshold=0.5, patch_size=args.patch_size, patch_fg_threshold=args.patch_fg_threshold)
 
             # Append to summary CSV
             with open(summary_file, 'a', newline='') as csvfile:
                 writer = csv.writer(csvfile)
-                writer.writerow([args.model, bs, lr, args.epochs, str(run_ckpt), float(best_t), best_stats['f1'], best_stats['precision'], best_stats['recall']])
+                writer.writerow([args.model, bs, lr, args.epochs, str(run_ckpt), stats['f1'], stats['precision'], stats['recall']])
 
 
 

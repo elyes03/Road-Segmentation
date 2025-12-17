@@ -1,9 +1,7 @@
 from typing import Sequence
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 
 class DoubleConv(nn.Module):
     """
@@ -26,7 +24,6 @@ class DoubleConv(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.block(x)
-
 
 class UNetBaseline(nn.Module):
     """

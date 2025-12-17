@@ -1,12 +1,8 @@
-# src/models/dinknet34.py
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torchvision.models as models
-
 from .unet_baseline import DoubleConv
-
 
 class DilatedCenter(nn.Module):
     """
@@ -45,10 +41,9 @@ class DilatedCenter(nn.Module):
 
 class DinkNet34(nn.Module):
     """
-    DinkNet34-like architecture for road segmentation.
-
+    DinkNet-34 architecture for binary segmentation.
     Encoder: ResNet-34 (pretrained on ImageNet)
-    Center: DilatedCenter block (dilated convolutions)
+    Center: DilatedCenter block 
     Decoder: U-Net style upsampling with skip connections.
 
     Input:

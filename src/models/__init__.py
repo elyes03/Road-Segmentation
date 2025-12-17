@@ -1,7 +1,7 @@
 """
 Models package for road segmentation.
 
-This package defines multiple deep architectures:
+This package defines deep architectures:
 - UNetBaseline
 - UNetResNet34
 - DinkNet34

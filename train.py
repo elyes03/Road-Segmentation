@@ -1,35 +1,26 @@
-"""
-Generic training script for road segmentation models.
-"""
-
 import argparse
 import sys
 from pathlib import Path
 import random
-
 import numpy as np
 import torch
 
-# ----- Make src/ importable -----
+# Make src/ importable
 project_root = Path(__file__).resolve().parent
 src_path = project_root / "src"
 if str(src_path) not in sys.path:
     sys.path.append(str(src_path))
 
-# ----- Imports from our codebase -----
 from processing.data_processing import create_train_val_dataloaders
 from processing.training import DiceBCELoss, train_one_epoch, evaluate
 from models import get_model
 
-# Optional: online data augmentation (if you have processing/augmentations.py)
 try:
     from processing.augmentations import random_augment_segmentation
 except ImportError:
     random_augment_segmentation = None
 
-
 def parse_args() -> argparse.Namespace:
-    """Parse command-line arguments."""
     parser = argparse.ArgumentParser(description="Train road segmentation models")
 
     parser.add_argument(
@@ -58,13 +49,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val_ratio", type=float, default=0.2, help="Validation split ratio.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")
     parser.add_argument("--no_augment", action="store_true", help="Disable online augmentation.")
-
-    # NEW: external dataset options
     parser.add_argument(
         "--external_data_dir",
         type=str,
         default="data/chicago",
-        help="Path to external folder with chicago*_image.png and chicago*_labels.png",
+        help="Path to external folder",
     )
     parser.add_argument(
         "--external_max_items",
@@ -178,7 +167,7 @@ def main() -> None:
                 },
                 best_ckpt_path,
             )
-            print(f"  ↳ New best F1: {best_f1:.4f} (checkpoint saved to {best_ckpt_path})")
+            print(f"  --> New best F1: {best_f1:.4f} (checkpoint saved to {best_ckpt_path})")
 
     print("Training finished.")
     print(f"Best F1 on validation: {best_f1:.4f}")

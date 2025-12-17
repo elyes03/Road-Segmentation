@@ -50,7 +50,7 @@ def random_augment_segmentation(
                 mskf = torch.flip(mskf, dims=[1])
                 
 
-            # Random rotation by selectable angles (e.g. 0..315 in 45 deg steps)
+            # Random rotation by selectable angles 
             if torch.rand(1).item() < p_rot:
                 angle = random.choice(rot_angles)
                 imgf = TF.rotate(imgf, angle=angle, interpolation=TF.InterpolationMode.BILINEAR, fill=0)

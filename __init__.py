@@ -1,5 +1,5 @@
 """
-Top-level package for the road segmentation project.
+Top-level package.
 
 Exposes subpackages:
 - helpers

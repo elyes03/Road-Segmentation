@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-
 class ResidualConvBlock(nn.Module):
     """
     Residual convolutional block:
@@ -44,7 +43,6 @@ class ResidualConvBlock(nn.Module):
         out = self.relu(out)
         return out
 
-
 class SqueezeExcitation(nn.Module):
     """
     Simple Squeeze-and-Excitation block for channel attention.
@@ -72,7 +70,6 @@ class SqueezeExcitation(nn.Module):
         # Reshape and scale
         y = y.view(b, c, 1, 1)
         return x * y
-
 
 class AttentionBlock(nn.Module):
     """
@@ -105,13 +102,11 @@ class AttentionBlock(nn.Module):
         g1 = self.bn_g(self.theta_g(g))
         x1 = self.bn_x(self.phi_x(x))
 
-        # Assume g1 and x1 have same spatial size
         psi = self.relu(g1 + x1)
         psi = self.psi(psi)
         psi = self.sigmoid(psi)  # (B,1,H,W)
 
         return x * psi  # modulate skip features
-
 
 class DecoderBlock(nn.Module):
     """
@@ -172,7 +167,6 @@ class DecoderBlock(nn.Module):
         x = self.res_block(x)
         x = self.se(x)
         return x
-
 
 class ResUNetPP(nn.Module):
     """

@@ -1,10 +1,8 @@
 from typing import Dict, Tuple
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
-
 
 class DiceBCELoss(nn.Module):
     """
@@ -114,11 +112,7 @@ def evaluate(
         - "f1"
         - "iou"  (Intersection over Union)
     """
-    # We'll compute patch-level metrics that mimic the submission logic:
-    # - For each image, split into patches of size 16
-    # - A patch is labeled foreground if mean(patch) > patch_fg_threshold (default 0.25)
-    # The `threshold` arg is left for pixel-level binarization if needed, but
-    # for patch-F1 we operate on probabilities directly (mean(prob_patch) > patch_fg_threshold).
+    
     model.eval()
     total_loss = 0.0
     n_samples = 0
@@ -178,13 +172,9 @@ def evaluate(
     recall = total_tp / (total_tp + total_fn + eps)
     f1 = 2.0 * precision * recall / (precision + recall + eps)
 
-    # IoU = TP / (TP + FP + FN)
-    iou = total_tp / (total_tp + total_fp + total_fn + eps)
-
     return {
         "loss": float(avg_loss),
         "precision": float(precision),
         "recall": float(recall),
         "f1": float(f1),
-        "iou": float(iou),
     }

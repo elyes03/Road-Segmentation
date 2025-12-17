@@ -1,12 +1,10 @@
 from typing import Optional
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torchvision.models as models
 
 from .unet_baseline import DoubleConv
-
 
 class UNetResNet34(nn.Module):
     """
@@ -43,7 +41,7 @@ class UNetResNet34(nn.Module):
 
         assert (
             in_channels == 3
-        ), "UNetResNet34 expects 3 input channels (RGB). Can adapt"
+        ), "UNetResNet34 expects 3 input channels (RGB)."
 
         # ----- ResNet-34 encoder -----
         # Handle both newer (weights=...) and older (pretrained=...) torchvision APIs
@@ -120,7 +118,6 @@ class UNetResNet34(nn.Module):
         x4 = self.encoder4(x3)          # (B,512, H/32, W/32)
 
         # ----- Decoder -----
-
         # Stage 4: upsample x4 and fuse with x3
         d4 = self.up4(x4)               # (B,256, ~H/16, ~W/16)
         if d4.shape[2:] != x3.shape[2:]:

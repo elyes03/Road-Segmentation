@@ -1,19 +1,8 @@
-# src/models/unet_efficientnet_b3.py
-
 from typing import Sequence
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-try:
-    import timm
-except ImportError as e:
-    raise ImportError(
-        "UNetEfficientNetB3 requires the 'timm' package. "
-        "Install it with: pip install timm"
-    ) from e
-
+import timm
 
 class DoubleConv(nn.Module):
     """
@@ -36,7 +25,6 @@ class DoubleConv(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.block(x)
-
 
 class UNetEfficientNetB3(nn.Module):
     """
@@ -131,7 +119,6 @@ class UNetEfficientNetB3(nn.Module):
         f1, f2, f3, f4 = features  # from shallow to deep
 
         # ----- Decoder -----
-
         # Stage 4: start from deepest feature f4, upsample and fuse with f3
         d4 = self.up4(f4)
         if d4.shape[2:] != f3.shape[2:]:

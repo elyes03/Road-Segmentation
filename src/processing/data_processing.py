@@ -2,7 +2,6 @@ from pathlib import Path
 from typing import Sequence, Optional, Dict, Any, Tuple, List
 import random
 from typing import Sequence, Optional, Dict, Any, Tuple, List, Union
-
 import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader, random_split, ConcatDataset
@@ -14,12 +13,9 @@ from src.helpers.load import (
     load_image,
     load_mask,
 )
-
-
-
 class RoadSegmentationDataset(Dataset):
     """
-    PyTorch Dataset for road segmentation (base EPFL dataset).
+    PyTorch Dataset for road segmentation.
 
     Each item is:
         {
@@ -72,10 +68,10 @@ class RoadSegmentationDataset(Dataset):
 
 def _external_color_mask_to_binary_road(mask_rgb: np.ndarray) -> np.ndarray:
     """
-    External mask format (from your screenshot):
+    External mask format:
       - BLUE  = road
-      - RED   = buildings (ignore)
-      - WHITE = background (ignore)
+      - RED   = buildings 
+      - WHITE = background 
 
     Returns: (H,W) uint8 in {0,1}.
     """
@@ -87,16 +83,13 @@ def _external_color_mask_to_binary_road(mask_rgb: np.ndarray) -> np.ndarray:
     road = (b >= 150) & (r <= 120) & (g <= 120)
     return road.astype(np.uint8)
 
-
-class ExternalChicagoMSRCDataset(Dataset):
+class ExternalDataset(Dataset):
     """
-    Best-practice training strategy for large images:
       - Multi-Scale Random Resize (keeps aspect ratio)
       - Random Crop to 400x400
       - Mask resized with NEAREST
       - Converts RGB label map to binary road mask (blue -> 1)
     """
-
     def __init__(
         self,
         root_dir: Union[str, Path],
@@ -168,7 +161,7 @@ class ExternalChicagoMSRCDataset(Dataset):
         img = img.crop((left, top, left + cs, top + cs))
         lab = lab.crop((left, top, left + cs, top + cs))
 
-        # Convert label RGB -> binary road mask (after crop)
+        # Convert label RGB -> binary road mask 
         lab_np = np.asarray(lab, dtype=np.uint8)                 # (H,W,3)
         road = _external_color_mask_to_binary_road(lab_np)       # (H,W) {0,1}
 
@@ -181,7 +174,6 @@ class ExternalChicagoMSRCDataset(Dataset):
 
         return {"image": img_t, "mask": mask_t}
 
-
 def create_train_val_dataloaders(
     batch_size: int = 4,
     val_ratio: float = 0.2,
@@ -193,8 +185,9 @@ def create_train_val_dataloaders(
     Create PyTorch DataLoaders for training and validation.
 
     Clean logic:
-      - Validation split comes ONLY from base EPFL dataset.
-      - External dataset (if provided) is added ONLY to training.
+      - Validation split comes from the original dataset and the external dataset.
+      - External dataset is split into train/val using the same val ratio.
+      - Train and val loaders use base + external.
     """
     img_paths, mask_paths = get_train_paths()
     full_base = RoadSegmentationDataset(img_paths, mask_paths)
@@ -205,23 +198,41 @@ def create_train_val_dataloaders(
 
     generator = torch.Generator().manual_seed(seed)
     base_train, base_val = random_split(full_base, lengths=[n_train, n_val], generator=generator)
+    train_dataset = base_train
+    val_dataset = base_val
 
-    # Add external dataset only to training
+    # Add external dataset to both training and validation 
     if external_data_dir is not None and str(external_data_dir).strip() != "":
-        external_ds = ExternalChicagoMSRCDataset(
+        external_ds = ExternalDataset(
             root_dir=external_data_dir,
             crop_size=400,
             max_items=external_max_items,
             seed=seed,
         )
-        train_dataset = ConcatDataset([base_train, external_ds])
-        print(f"[Data] Base train: {len(base_train)} | External: {len(external_ds)} | Total train: {len(train_dataset)}")
-    else:
-        train_dataset = base_train
-        print(f"[Data] Base train only: {len(train_dataset)}")
 
-    val_dataset = base_val
-    print(f"[Data] Validation (base only): {len(val_dataset)}")
+        n_ext = len(external_ds)
+        n_ext_val = int(n_ext * val_ratio)
+        n_ext_train = n_ext - n_ext_val
+
+        # Avoid empty external_val 
+        if n_ext_val == 0 and n_ext > 1:
+            n_ext_val = 1
+            n_ext_train = n_ext - 1
+
+        # Independent split for external dataset
+        ext_generator = torch.Generator().manual_seed(seed + 1)
+        external_train, external_val = random_split(
+            external_ds, lengths=[n_ext_train, n_ext_val], generator=ext_generator
+        )
+
+        train_dataset = ConcatDataset([base_train, external_train])
+        val_dataset = ConcatDataset([base_val, external_val])
+
+        print(f"[Data] Total train: {len(train_dataset)}")
+        print(f"[Data] Total val:   {len(val_dataset)}")
+    else:
+        print(f"[Data] Base train: {len(train_dataset)}")
+        print(f"[Data] Validation: {len(val_dataset)}")
 
     train_loader = DataLoader(
         train_dataset,
