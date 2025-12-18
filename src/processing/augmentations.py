@@ -6,17 +6,17 @@ import random
 def random_augment_segmentation(
     images: torch.Tensor,
     masks: torch.Tensor,
-    p_hflip: float = 0.5,
-    p_vflip: float = 0.5,
-    p_rot: float = 1,
+    p_hflip: float = 0.2,
+    p_vflip: float = 0.2,
+    p_rot: float = 0.2,
     rot_angles: Sequence[int] = tuple(range(0, 360, 90)),
-    p_brightness: float = 0.2,
-    max_brightness_change: float = 0.3,
-    p_contrast: float = 0.3,
-    max_contrast_decrease: float = 0.3,
-    p_noise: float = 0.2,
+    p_brightness: float = 0.1,
+    max_brightness_change: float = 0.2,
+    p_contrast: float = 0.1,
+    max_contrast_decrease: float = 0.2,
+    p_noise: float = 0.1,
     noise_std: float = 0.03,
-    p_blur: float = 0.3,
+    p_blur: float = 0.1,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Simple random augmentations for segmentation (online).
@@ -36,7 +36,7 @@ def random_augment_segmentation(
     for b in range(B):
         img = images[b]
         msk = masks[b]
-        for i in range(10):
+        for i in range(2):
             imgf=img
             mskf=msk
             # Horizontal flip
